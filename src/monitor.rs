@@ -42,6 +42,8 @@ struct Probe {
     event: HANDLE,
     reply: Box<[u8; REPLY_SIZE]>,
     in_flight: bool,
+    /// The ping in flight was sent past an exit node.
+    direct: bool,
     sent_at: Instant,
     sent_ms: i64,
     next: Instant,
@@ -69,6 +71,7 @@ fn ping_loop(shared: Arc<Shared>) {
             event,
             reply: Box::new([0; REPLY_SIZE]),
             in_flight: false,
+            direct: false,
             sent_at: Instant::now(),
             sent_ms: 0,
             next: Instant::now(),
@@ -120,7 +123,9 @@ fn ping_loop(shared: Arc<Shared>) {
                 if p.in_flight && at.duration_since(p.sent_at) > Duration::from_millis(TIMEOUT_MS as u64 + 1500) {
                     // never answered: count as lost and start over with a fresh handle
                     p.in_flight = false;
-                    record(&shared, p, None);
+                    if !path_gone(&shared, p.direct) {
+                        record(&shared, p, None);
+                    }
                     unsafe {
                         let _ = IcmpCloseHandle(p.icmp);
                         if let Ok(h) = IcmpCreateFile() {
@@ -136,8 +141,19 @@ fn ping_loop(shared: Arc<Shared>) {
     }
 }
 
+/// After a lost ping that was sent past the exit node: true when that way has closed, so the loss says
+/// nothing about the network and isn't recorded.
+fn path_gone(shared: &Shared, direct: bool) -> bool {
+    if !direct {
+        return false;
+    }
+    crate::winutil::forget_direct();
+    check_exit_node(shared);
+    crate::winutil::direct_path().is_none()
+}
+
 fn check_exit_node(shared: &Shared) {
-    if let Some(on) = crate::winutil::via_exit_node() {
+    if let Some(on) = crate::winutil::exit_in_the_way() {
         let mut st = shared.lock();
         shared.record_exit(&mut st, now_ms(), on, true);
     }
@@ -166,27 +182,47 @@ fn send(shared: &Shared, p: &mut Probe) {
         p.next = p.sent_at + Duration::from_millis(INTERVAL_MS as u64);
         return;
     }
+    let source = crate::winutil::direct_path().map(|d| u32::from_ne_bytes(d.source.octets()));
+    p.direct = source.is_some();
     let r = unsafe {
-        IcmpSendEcho2(
-            p.icmp,
-            Some(p.event),
-            None,
-            None,
-            dest,
-            PAYLOAD.as_ptr() as *const _,
-            PAYLOAD.len() as u16,
-            Some(&opts),
-            p.reply.as_mut_ptr() as *mut _,
-            REPLY_SIZE as u32,
-            TIMEOUT_MS,
-        )
+        match source {
+            Some(source) => IcmpSendEcho2Ex(
+                p.icmp,
+                Some(p.event),
+                None,
+                None,
+                source,
+                dest,
+                PAYLOAD.as_ptr() as *const _,
+                PAYLOAD.len() as u16,
+                Some(&opts),
+                p.reply.as_mut_ptr() as *mut _,
+                REPLY_SIZE as u32,
+                TIMEOUT_MS,
+            ),
+            None => IcmpSendEcho2(
+                p.icmp,
+                Some(p.event),
+                None,
+                None,
+                dest,
+                PAYLOAD.as_ptr() as *const _,
+                PAYLOAD.len() as u16,
+                Some(&opts),
+                p.reply.as_mut_ptr() as *mut _,
+                REPLY_SIZE as u32,
+                TIMEOUT_MS,
+            ),
+        }
     };
     let err = unsafe { GetLastError() };
     if err == ERROR_IO_PENDING || r != 0 {
         p.in_flight = true; // the event fires when it's done
     } else {
         // couldn't even send (no network): a lost ping, like ping.exe reports it
-        record(shared, p, None);
+        if !path_gone(shared, p.direct) {
+            record(shared, p, None);
+        }
         p.next = p.sent_at + Duration::from_millis(INTERVAL_MS as u64);
     }
 }
@@ -223,7 +259,9 @@ fn complete(shared: &Shared, p: &mut Probe, at: Instant) {
         }
     }
     drop(st);
-    record(shared, p, rtt);
+    if rtt.is_some() || !path_gone(shared, p.direct) {
+        record(shared, p, rtt);
+    }
     p.next = (p.sent_at + Duration::from_millis(INTERVAL_MS as u64)).max(at);
 }
 
@@ -479,19 +517,7 @@ fn dns_server() -> Option<Ipv4Addr> {
         if GetNetworkParams(Some(p), &mut len).is_err() {
             return None;
         }
-        let mut a: *const IP_ADDR_STRING = std::ptr::addr_of!((*p).DnsServerList);
-        while !a.is_null() {
-            let s = &(*a).IpAddress.String;
-            let len = s.iter().position(|&c| c == 0).unwrap_or(s.len());
-            let txt: String = s[..len].iter().map(|&c| c as u8 as char).collect();
-            if let Ok(ip) = txt.trim().parse::<Ipv4Addr>() {
-                if !ip.is_unspecified() {
-                    return Some(ip);
-                }
-            }
-            a = (*a).Next;
-        }
-        None
+        crate::winutil::first_ipv4(std::ptr::addr_of!((*p).DnsServerList))
     }
 }
 
@@ -517,8 +543,8 @@ pub fn dns_answered(id: u16, reply: &[u8]) -> Option<bool> {
     Some(rcode == 0 || rcode == 3)
 }
 
-fn lookup(server: Ipv4Addr) -> Option<f64> {
-    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+fn lookup(server: Ipv4Addr, from: Ipv4Addr) -> Option<f64> {
+    let sock = UdpSocket::bind((from, 0)).ok()?;
     sock.connect(SocketAddr::from((server, 53))).ok()?;
     let id = (now_ms() as u16) ^ 0x5a5a;
     let q = dns_query(id, DNS_TEST_HOST);
@@ -553,8 +579,12 @@ fn dns_loop(shared: Arc<Shared>) {
             resolve_names(&shared); // every 5 minutes
         }
         let t = now_ms();
-        let server = dns_server();
-        let ms = server.and_then(lookup).map(round1);
+        // past an exit node: the adapter's own server, asked from the adapter's address
+        let (server, from) = match crate::winutil::direct_path() {
+            Some(crate::winutil::Direct { source, dns: Some(dns) }) => (Some(dns), source),
+            _ => (dns_server(), Ipv4Addr::UNSPECIFIED),
+        };
+        let ms = server.and_then(|s| lookup(s, from)).map(round1);
         {
             let mut st = shared.lock();
             st.dns.server = server.map(|s| s.to_string());

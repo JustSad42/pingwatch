@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use windows::Win32::NetworkManagement::IpHelper::{IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY, IP_OPTION_INFORMATION};
+use windows::Win32::NetworkManagement::IpHelper::{IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, IcmpSendEcho2Ex, ICMP_ECHO_REPLY, IP_OPTION_INFORMATION};
 
 use crate::config::{hop_id, is_isp_internal, CLOUDFLARE_IP, GOOGLE_IP};
 use crate::settings::{Route, RouteHop, RouteLog};
@@ -37,7 +37,12 @@ fn echo(dest: Ipv4Addr, ttl: u8, timeout_ms: u32) -> Option<(Ipv4Addr, bool)> {
         let data = [0x61u8; 32];
         let opts = IP_OPTION_INFORMATION { Ttl: ttl, ..Default::default() };
         let mut reply = [0u8; 256];
-        let n = IcmpSendEcho(h, u32::from_ne_bytes(dest.octets()), data.as_ptr() as *const _, data.len() as u16, Some(&opts), reply.as_mut_ptr() as *mut _, reply.len() as u32, timeout_ms);
+        let to = u32::from_ne_bytes(dest.octets());
+        let (out, size) = (reply.as_mut_ptr() as *mut _, reply.len() as u32);
+        let n = match crate::winutil::direct_path() {
+            Some(d) => IcmpSendEcho2Ex(h, None, None, None, u32::from_ne_bytes(d.source.octets()), to, data.as_ptr() as *const _, data.len() as u16, Some(&opts), out, size, timeout_ms),
+            None => IcmpSendEcho(h, to, data.as_ptr() as *const _, data.len() as u16, Some(&opts), out, size, timeout_ms),
+        };
         let _ = IcmpCloseHandle(h);
         if n == 0 {
             return None;
@@ -200,14 +205,14 @@ pub fn check_now(shared: Arc<Shared>) {
 const VIA_EXIT: &str = "Not checked: a Tailscale exit node is on, so this would trace its route. Will try again later.";
 
 fn run_check(shared: &Shared) -> String {
-    if crate::winutil::via_exit_node() == Some(true) {
+    if crate::winutil::exit_in_the_way() == Some(true) {
         return VIA_EXIT.into();
     }
     let data = shared.data_dir.clone();
     let mut route = Route::load(&data);
     let g = trace(GOOGLE_IP.parse().unwrap());
     let c = trace(CLOUDFLARE_IP.parse().unwrap());
-    if crate::winutil::via_exit_node() == Some(true) {
+    if crate::winutil::exit_in_the_way() == Some(true) {
         return VIA_EXIT.into(); // switched on while tracing
     }
     let Some(hops) = derive(&g, &c, &route.hops, &|a| answers(a)) else {

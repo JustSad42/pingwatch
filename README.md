@@ -7,6 +7,8 @@ second, keeps the history, and says where a problem most likely is.
 - The router is the baseline: it only gets the blame for spikes it shares with the internet, or has on its own.
 - **Tailscale exit node:** switching one on or off starts a new normal, so the extra latency isn't reported as a spike.
   Hop pings and the daily route check pause while it is on.
+- **Past the exit node:** if a split tunnel app (such as Waypoint with per-program routing on) lets traffic leave from
+  your normal adapter, pings, the route check and the DNS check go that way, as if no exit node were on.
 - Route, DNS, bandwidth and Wi-Fi charts, a tray icon, and history for up to a year.
 - The packet loss chart appears only when the shown range has a lost ping. The page reflows to fit the window at any
   text size; on a wide window that isn't zoomed in, ping and loss sit side by side.

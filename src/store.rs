@@ -588,7 +588,7 @@ impl Shared {
         let text = if on {
             "Traffic now goes through a Tailscale exit node. Spikes are judged against the new normal; hop pings and the route check pause."
         } else {
-            "No longer using a Tailscale exit node. Hop pings and the route check resumed."
+            "Pings no longer go through a Tailscale exit node. Hop pings and the route check resumed."
         };
         Self::push_event(st, Event { text: text.into(), ..Event::new(EventKind::Exit, nh(), t) });
         if save {
