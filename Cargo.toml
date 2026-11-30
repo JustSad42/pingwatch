@@ -1,6 +1,6 @@
 [package]
 name = "pingwatch"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 description = "Network monitor: ping, packet loss, ISP route, bandwidth, DNS and Wi-Fi"
 

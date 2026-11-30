@@ -8,6 +8,8 @@ second, keeps the history, and says where a problem most likely is.
 - **Tailscale exit node:** switching one on or off starts a new normal, so the extra latency isn't reported as a spike.
   Hop pings and the daily route check pause while it is on.
 - Route, DNS, bandwidth and Wi-Fi charts, a tray icon, and history for up to a year.
+- The packet loss chart appears only when the shown range has a lost ping. The page reflows to fit the window at any
+  text size; on a wide window that isn't zoomed in, ping and loss sit side by side.
 
 ## Install
 

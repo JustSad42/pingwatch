@@ -8,7 +8,14 @@ use super::{bfid, fid, Pal};
 use crate::view::View;
 
 pub const PAD_L: f32 = 46.0;
-pub const PAD_R: f32 = 142.0;
+/// Room right of the plot for the labels at the line ends; on narrow charts only the values fit.
+pub fn pad_r(width: f32) -> f32 {
+    if width < 560.0 {
+        96.0
+    } else {
+        142.0
+    }
+}
 
 pub struct XScale {
     pub t0: f64,
@@ -20,7 +27,7 @@ pub struct XScale {
 
 impl XScale {
     pub fn new(v: &View, rect: Rect) -> XScale {
-        let pw = (rect.width() - PAD_L - PAD_R).max(10.0);
+        let pw = (rect.width() - PAD_L - pad_r(rect.width())).max(10.0);
         XScale { t0: v.from as f64, t1: v.to as f64, left: rect.left() + PAD_L, pw, right: rect.left() + PAD_L + pw }
     }
     pub fn x(&self, t: f64) -> f32 {
@@ -363,7 +370,7 @@ pub fn line_chart(ui: &mut Ui, id: &'static str, v: &View, it: &mut Interact, de
             ly[i] = limit;
         }
     }
-    let tx = rect.right() - PAD_R + 12.0;
+    let tx = rect.right() - pad_r(rect.width()) + 12.0;
     for (l, &yy) in labels.iter().zip(&ly) {
         let yy = yy.max(top + 4.0);
         painter.circle(Pos2::new(l.x, y(l.v)), 4.0, l.color, Stroke::new(2.0, p.s1));
@@ -371,8 +378,12 @@ pub fn line_chart(ui: &mut Ui, id: &'static str, v: &View, it: &mut Interact, de
         let g1 = painter.layout_no_wrap(txt, bfid(12.0), p.text);
         let w = g1.size().x;
         let h = g1.size().y;
-        painter.galley(Pos2::new(tx, yy - h / 2.0), g1, p.text);
-        painter.text(Pos2::new(tx + w + 4.0, yy), Align2::LEFT_CENTER, &l.label, fid(12.0), p.text2);
+        // without a name beside it, the value carries the line's colour
+        let ink = if rect.width() < 560.0 { l.color } else { p.text };
+        painter.galley_with_override_text_color(Pos2::new(tx, yy - h / 2.0), g1, ink);
+        if rect.width() >= 560.0 {
+            painter.text(Pos2::new(tx + w + 4.0, yy), Align2::LEFT_CENTER, &l.label, fid(12.0), p.text2);
+        }
     }
 
     if let Some((hi, x)) = overlay(&painter, &p, v, &xs, it, top, bottom) {
@@ -416,7 +427,7 @@ pub fn loss_chart(ui: &mut Ui, v: &View, it: &mut Interact, hosts: &[(usize, Str
         let y0 = top + li as f32 * (lane + gap) + lane;
         let yv = |pc: f64| y0 - (pc / y_max) as f32 * (lane - 14.0);
         let st = &v.stats[*h];
-        let lx = rect.right() - PAD_R + 12.0;
+        let lx = rect.right() - pad_r(rect.width()) + 12.0;
         painter.rect_filled(Rect::from_min_size(Pos2::new(lx, y0 - lane + 4.0), Vec2::splat(8.0)), 1.0, *color);
         painter.text(Pos2::new(lx + 14.0, y0 - lane + 1.0), Align2::LEFT_TOP, label, bfid(12.0), p.text2);
         let pct = if st.loss_pct > 0.0 && st.loss_pct < 1.0 { format!("{:.2}", st.loss_pct) } else { format!("{:.1}", st.loss_pct) };

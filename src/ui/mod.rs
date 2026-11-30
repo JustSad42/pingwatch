@@ -295,7 +295,7 @@ pub fn seg(ui: &mut Ui, items: &[(&str, bool)]) -> Option<usize> {
     let mut clicked = None;
     egui::Frame::new().fill(p.s1).stroke(Stroke::new(1.0, p.border)).corner_radius(8).inner_margin(Margin::same(3)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (i, (label, on)) in items.iter().enumerate() {
                 let text = if *on { bold(*label, 13.0).color(p.text) } else { RichText::new(*label).size(13.0).color(p.text2) };
                 let b = egui::Button::new(text).fill(if *on { p.pill } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(6).min_size(Vec2::new(0.0, 24.0));

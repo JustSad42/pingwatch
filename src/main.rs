@@ -308,7 +308,7 @@ fn main() {
         }
     }
 
-    let mut vp = egui::ViewportBuilder::default().with_title("PingWatch").with_inner_size([1280.0, 900.0]).with_min_inner_size([640.0, 480.0]).with_app_id("PingWatch");
+    let mut vp = egui::ViewportBuilder::default().with_title("PingWatch").with_inner_size([1280.0, 900.0]).with_min_inner_size([360.0, 300.0]).with_app_id("PingWatch");
     vp = vp.with_icon(egui::IconData { width: 64, height: 64, rgba: icon_draw::draw_icon(64, [0x2a, 0x78, 0xd6]) });
     let opts = eframe::NativeOptions { viewport: vp, persist_window: true, renderer: eframe::Renderer::Glow, ..Default::default() };
     let s = shared.clone();

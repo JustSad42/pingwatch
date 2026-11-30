@@ -95,7 +95,7 @@ fn rich(ui: &mut Ui, parts: &[(String, TextFormat)]) {
         job.append(t, 0.0, f.clone());
     }
     job.wrap.max_width = ui.available_width();
-    ui.label(job);
+    ui.add(egui::Label::new(job).wrap());
 }
 
 fn tf(size: f32, color: Color32) -> TextFormat {
@@ -195,6 +195,8 @@ pub struct App {
     hs: f32,
     /// UI zoom (Ctrl + plus/minus), remembered between runs.
     zoom: f32,
+    /// How much wider than the window the page came out last frame (0 or less: it fits).
+    overflow: f32,
     /// Charts side by side this frame.
     wide: bool,
     /// The Settings window, while open.
@@ -245,6 +247,7 @@ impl App {
             error: None,
             hs: 1.0,
             zoom,
+            overflow: 0.0,
             wide: false,
             draft: None,
             route_info: Route::default(),
@@ -448,7 +451,8 @@ impl App {
     fn header(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let p = pal(ui);
         // row 1: name and status on the left, start-up and stop on the right
-        ui.horizontal(|ui| {
+        let narrow = ui.available_width() < 860.0;
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             ui.label(bold("PingWatch", 20.0));
             ui.horizontal(|ui| {
@@ -464,41 +468,16 @@ impl App {
                 ui.painter().circle_filled(r.center(), 4.0, dot);
                 ui.label(RichText::new(text).size(13.0).color(p.text2));
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(RichText::new("Stop monitoring").size(13.0)).on_hover_text("Stop the background monitor").clicked()
-                    && crate::winutil::ask(self.hwnd, "Stop PingWatch? Monitoring will stop until you start it again.")
-                {
-                    crate::quit();
-                }
-                let mut on = self.autostart;
-                if ui.checkbox(&mut on, RichText::new("Start with Windows").size(13.0).color(p.text2)).changed() {
-                    self.toggle_autostart(on);
-                }
-                if let State::Ready { version, .. } = updater::state() {
-                    let b = egui::Button::new(bold(format!("Update to {version}"), 13.0).color(Color32::WHITE)).fill(series(&p, "google")).stroke(Stroke::NONE);
-                    if ui.add(b).on_hover_text("Install the downloaded update and restart (a few seconds)").clicked() {
-                        updater::install(&self.shared);
-                    }
-                }
-                if ui.button(RichText::new("Settings").size(13.0)).on_hover_text("Hosts to ping, history length, ISP route").clicked() && self.draft.is_none() {
-                    self.draft = Some(Draft::new(&self.shared.data_dir));
-                }
-                ui.add_space(8.0);
-                // zoom: right to left, so this reads "−  100%  +"
-                let z = ctx.zoom_factor();
-                if ui.button(RichText::new("+").size(14.0)).on_hover_text("Bigger (Ctrl + plus)").clicked() {
-                    ctx.set_zoom_factor(((z * 10.0).round() + 1.0).min(30.0) / 10.0);
-                }
-                if ui.add(egui::Button::new(RichText::new(format!("{}%", (z * 100.0).round() as i32)).size(12.0).color(p.text2)).frame(false)).on_hover_text("Text and chart size · click to reset (Ctrl + 0)").clicked() {
-                    ctx.set_zoom_factor(1.0);
-                }
-                if ui.button(RichText::new("−").size(14.0)).on_hover_text("Smaller (Ctrl + minus)").clicked() {
-                    ctx.set_zoom_factor(((z * 10.0).round() - 1.0).max(5.0) / 10.0);
-                }
-            });
+            if !narrow {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.header_buttons(ui, ctx, true));
+            }
         });
-        // row 2: time range
-        ui.horizontal_wrapped(|ui| {
+        if narrow {
+            ui.horizontal_wrapped(|ui| self.header_buttons(ui, ctx, false));
+        }
+        // row 2: time range ("Last N" drops to its own line when narrow: a box doesn't wrap by itself)
+        let layout = if ui.available_width() < 640.0 { Layout::top_down(Align::Min) } else { Layout::left_to_right(Align::Center).with_main_wrap(true) };
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 0.0), layout, |ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             let key = match self.mode {
                 Mode::Live(r) => RANGES.iter().position(|x| x.1 == r),
@@ -559,6 +538,67 @@ impl App {
         }
     }
 
+    /// Zoom, Settings, update, autostart and stop. `rtl`: laid out from the right edge, so added in reverse.
+    fn header_buttons(&mut self, ui: &mut Ui, ctx: &egui::Context, rtl: bool) {
+        let p = pal(ui);
+        let mut order = ["smaller", "percent", "bigger", "settings", "update", "autostart", "stop"];
+        if rtl {
+            order.reverse();
+        }
+        let z = ctx.zoom_factor();
+        for item in order {
+            match item {
+                "smaller" => {
+                    if ui.button(RichText::new("−").size(14.0)).on_hover_text("Smaller (Ctrl + minus)").clicked() {
+                        ctx.set_zoom_factor(((z * 10.0).round() - 1.0).max(5.0) / 10.0);
+                    }
+                }
+                "percent" => {
+                    if ui.add(egui::Button::new(RichText::new(format!("{}%", (z * 100.0).round() as i32)).size(12.0).color(p.text2)).frame(false)).on_hover_text("Text and chart size · click to reset (Ctrl + 0)").clicked() {
+                        ctx.set_zoom_factor(1.0);
+                    }
+                }
+                "bigger" => {
+                    if ui.button(RichText::new("+").size(14.0)).on_hover_text("Bigger (Ctrl + plus)").clicked() {
+                        ctx.set_zoom_factor(((z * 10.0).round() + 1.0).min(30.0) / 10.0);
+                    }
+                    if !rtl {
+                        ui.add_space(8.0);
+                    }
+                }
+                "settings" => {
+                    if ui.button(RichText::new("Settings").size(13.0)).on_hover_text("Hosts to ping, history length, ISP route").clicked() && self.draft.is_none() {
+                        self.draft = Some(Draft::new(&self.shared.data_dir));
+                    }
+                    if rtl {
+                        ui.add_space(8.0);
+                    }
+                }
+                "update" => {
+                    if let State::Ready { version, .. } = updater::state() {
+                        let b = egui::Button::new(bold(format!("Update to {version}"), 13.0).color(Color32::WHITE)).fill(series(&p, "google")).stroke(Stroke::NONE);
+                        if ui.add(b).on_hover_text("Install the downloaded update and restart (a few seconds)").clicked() {
+                            updater::install(&self.shared);
+                        }
+                    }
+                }
+                "autostart" => {
+                    let mut on = self.autostart;
+                    if ui.checkbox(&mut on, RichText::new("Start with Windows").size(13.0).color(p.text2)).changed() {
+                        self.toggle_autostart(on);
+                    }
+                }
+                _ => {
+                    if ui.button(RichText::new("Stop monitoring").size(13.0)).on_hover_text("Stop the background monitor").clicked()
+                        && crate::winutil::ask(self.hwnd, "Stop PingWatch? Monitoring will stop until you start it again.")
+                    {
+                        crate::quit();
+                    }
+                }
+            }
+        }
+    }
+
     fn custom_row(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if !matches!(self.mode, Mode::Custom(..)) {
             return;
@@ -603,11 +643,10 @@ impl App {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
                     ui.painter().rect_filled(r, 6.0, c);
                     ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, d.icon, bfid(12.0), Color32::from_rgb(0x11, 0x11, 0x11));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        rich(ui, &[(d.title.clone(), tfb(14.0, p.text)), (format!(" — {}", d.msg), tf(14.0, p.text2))]);
                         muted(ui, "loss: last 60 s · spikes: last 10 min", 12.0);
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            rich(ui, &[(d.title.clone(), tfb(14.0, p.text)), (format!(" — {}", d.msg), tf(14.0, p.text2))]);
-                        });
                     });
                 });
             })
@@ -662,6 +701,8 @@ impl App {
         let cols = (((w + gap) / (min_w + gap)).floor() as usize).clamp(1, items.len().max(1));
         let cw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
         for row in items.chunks(cols) {
+            // a short last row shares the full width instead of leaving a hole
+            let cw = if row.len() < cols { (w - gap * (row.len() as f32 - 1.0)) / row.len() as f32 } else { cw };
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for it in row {
@@ -743,13 +784,16 @@ impl App {
                     ("LOSS", loss),
                     ("SPIKES", st.spikes.to_string()),
                 ];
-                ui.columns(7, |cols| {
-                    for (c, (k, val)) in cols.iter_mut().zip(vals) {
-                        c.spacing_mut().item_spacing.y = 1.0;
-                        c.label(RichText::new(k).size(10.5).color(p.muted));
-                        c.label(bold(val, 15.0));
-                    }
-                });
+                let per_row = if ui.available_width() < 340.0 { 4 } else { 7 };
+                for row in vals.chunks(per_row) {
+                    ui.columns(per_row, |cols| {
+                        for (c, (k, val)) in cols.iter_mut().zip(row) {
+                            c.spacing_mut().item_spacing.y = 1.0;
+                            c.label(RichText::new(*k).size(10.5).color(p.muted));
+                            c.label(bold(val.as_str(), 15.0));
+                        }
+                    });
+                }
             });
         });
     }
@@ -852,26 +896,51 @@ impl App {
     }
 
     fn chart_head(ui: &mut Ui, title: &str, note: &str, legend: impl FnOnce(&mut Ui)) {
-        let p = pal(ui);
+        // beside the title when there is room, otherwise on wrapping lines of its own
+        let narrow = ui.available_width() < 720.0;
+        let mut legend = Some(legend);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             ui.label(bold(title, 15.0));
             muted(ui, note, 12.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                legend(ui);
-            });
+            if !narrow {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    if let Some(l) = legend.take() {
+                        l(ui);
+                    }
+                });
+            }
         });
-        let _ = p;
+        if let Some(l) = legend {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                l(ui);
+            });
+        }
+    }
+
+    /// One legend entry, "label [mark]", as a single widget so that a row of them can wrap.
+    fn legend_item(ui: &mut Ui, label: &str, mark_w: f32, mark: impl FnOnce(&egui::Painter, egui::Rect)) {
+        let p = pal(ui);
+        let text = ui.painter().layout_no_wrap(label.to_string(), fid(12.0), p.text2);
+        let (r, _) = ui.allocate_exact_size(Vec2::new(text.size().x + 6.0 + mark_w, 16.0), egui::Sense::hover());
+        let at = Pos2::new(r.left(), r.center().y - text.size().y / 2.0);
+        ui.painter().galley(at, text, p.text2);
+        mark(ui.painter(), egui::Rect::from_min_max(Pos2::new(r.right() - mark_w, r.top()), r.max));
     }
 
     fn legend_line(ui: &mut Ui, color: Color32, label: &str) {
-        let p = pal(ui);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(RichText::new(label).size(12.0).color(p.text2));
-            let (r, _) = ui.allocate_exact_size(Vec2::new(14.0, 12.0), egui::Sense::hover());
-            ui.painter().rect_filled(egui::Rect::from_center_size(r.center(), Vec2::new(14.0, 2.0)), 1.0, color);
+        Self::legend_item(ui, label, 14.0, |painter, r| {
+            painter.rect_filled(egui::Rect::from_center_size(r.center(), Vec2::new(14.0, 2.0)), 1.0, color);
+        });
+    }
+
+    /// A "✕ marks this" legend entry.
+    fn legend_cross(ui: &mut Ui, label: &str) {
+        let color = pal(ui).critical;
+        Self::legend_item(ui, label, 10.0, |painter, r| {
+            painter.text(r.center(), egui::Align2::CENTER_CENTER, "✕", bfid(11.0), color);
         });
     }
 
@@ -881,19 +950,13 @@ impl App {
         let hosts = self.vis_hosts();
         card(ui, |ui| {
             Self::chart_head(ui, "Ping", "milliseconds, lower is better", |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(RichText::new("Spike").size(12.0).color(p.text2));
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(10.0, 12.0), egui::Sense::hover());
+                Self::legend_item(ui, "Spike", 10.0, |painter, r| {
                     let c = r.center();
-                    ui.painter().add(egui::Shape::convex_polygon(vec![Pos2::new(c.x, c.y - 4.0), Pos2::new(c.x + 5.0, c.y + 4.0), Pos2::new(c.x - 5.0, c.y + 4.0)], p.warning, Stroke::NONE));
+                    painter.add(egui::Shape::convex_polygon(vec![Pos2::new(c.x, c.y - 4.0), Pos2::new(c.x + 5.0, c.y + 4.0), Pos2::new(c.x - 5.0, c.y + 4.0)], p.warning, Stroke::NONE));
                 });
                 if banded {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(RichText::new("min–max").size(12.0).color(p.text2));
-                        let (r, _) = ui.allocate_exact_size(Vec2::new(14.0, 12.0), egui::Sense::hover());
-                        ui.painter().rect_filled(egui::Rect::from_center_size(r.center(), Vec2::new(14.0, 8.0)), 2.0, p.muted.gamma_multiply(0.3));
+                    Self::legend_item(ui, "min–max", 14.0, |painter, r| {
+                        painter.rect_filled(egui::Rect::from_center_size(r.center(), Vec2::new(14.0, 8.0)), 2.0, p.muted.gamma_multiply(0.3));
                     });
                 }
                 for &h in hosts.iter().rev() {
@@ -933,21 +996,27 @@ impl App {
         let p = pal(ui);
         card(ui, |ui| {
             let mut new_path = None;
+            let narrow = ui.available_width() < 860.0;
+            let rp = self.route_path.clone();
+            let mut pick = |ui: &mut Ui| {
+                let items = [("Google route", rp == "google"), ("Cloudflare route", rp == "cloudflare"), ("Both", rp == "both")];
+                if let Some(i) = seg(ui, &items) {
+                    new_path = Some(["google", "cloudflare", "both"][i]);
+                }
+            };
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 ui.label(bold("ISP route", 15.0));
                 muted(ui, "ping to each device between your router and the internet, ms", 12.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let rp = self.route_path.as_str();
-                    // right-to-left: add in reverse
-                    let items = [("Google route", rp == "google"), ("Cloudflare route", rp == "cloudflare"), ("Both", rp == "both")];
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        if let Some(i) = seg(ui, &items) {
-                            new_path = Some(["google", "cloudflare", "both"][i]);
-                        }
+                if !narrow {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.with_layout(Layout::left_to_right(Align::Center), &mut pick);
                     });
-                });
+                }
             });
+            if narrow {
+                pick(ui);
+            }
             if let Some(np) = new_path {
                 self.route_path = np.to_string();
             }
@@ -991,7 +1060,8 @@ impl App {
                 .map(|x| {
                     let s = &v.series[x.h];
                     LineDef {
-                        label: x.label.clone(),
+                        // short enough for the label column beside the chart
+                        label: x.label.replace("Cloudflare", "CF"),
                         color: series(&p, x.cid),
                         val: Box::new(move |i| if s[i].sent == 0 { Val::Skip } else { (if banded { s[i].max } else { s[i].avg }).map_or(Val::Gap, Val::V) }),
                         band: None,
@@ -1036,79 +1106,102 @@ impl App {
             let match_head = if ps.len() > 1 { "SLOW DURING GOOGLE / CLOUDFLARE SPIKES".to_string() } else { format!("SLOW DURING {} SPIKES", route_name(ps[0]).to_uppercase()) };
             let rows: Vec<usize> = items.iter().filter(|x| !x.end).map(|x| x.h).collect();
             let hidden = self.route_hidden.clone();
-            egui::Grid::new("routeTable")
-                .num_columns(6)
-                .spacing(Vec2::new(16.0, 7.0))
-                .min_col_width(60.0)
-                .with_row_color(move |row, _| {
-                    if row == 0 {
-                        return None;
-                    }
-                    rows.get(row - 1).filter(|h| firsts.contains(h)).map(|_| p.critical.gamma_multiply(0.10))
-                })
-                .show(ui, |ui| {
-                    for hd in ["DEVICE", "ROUTE", "MEDIAN", "WORST", "LOST"] {
-                        ui.label(RichText::new(hd).size(11.0).color(p.muted));
-                    }
-                    ui.label(RichText::new(&match_head).size(11.0).color(p.muted))
-                        .on_hover_text("Of the seconds where the end of the route spiked or lost a ping, how many had this device slow too");
-                    ui.end_row();
-                    for x in items.iter().filter(|x| !x.end) {
-                        let off = hidden.contains(x.key);
-                        let dim = |c: Color32| if off { c.gamma_multiply(0.45) } else { c };
-                        let st = &v.stats[x.h];
-                        let r = v.route.hops[x.h].as_ref();
-                        let dead = st.sent > 0 && st.lost == st.sent;
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                swatch(ui, dim(series(&p, x.cid)));
-                                ui.label(bold(&x.label, 13.0).color(dim(p.text)));
-                            });
-                            let ip = v.ips[x.h].clone().unwrap_or_else(|| crate::config::hosts()[x.h].host.as_str().to_string());
-                            ui.horizontal(|ui| {
-                                ui.add_space(16.0);
-                                ui.label(RichText::new(format!("{ip} · {}", crate::config::hosts()[x.h].note.as_str())).size(12.0).color(dim(p.muted)));
-                            });
-                        });
-                        route_tag(ui, &p, x.route, off);
-                        ui.label(RichText::new(if dead { "no reply".to_string() } else { format!("{} ms", fmt_ms(r.map(|m| m.median))) }).size(13.0).color(dim(p.text)));
-                        ui.label(RichText::new(format!("{} ms", fmt_ms(st.max))).size(13.0).color(dim(p.text)));
-                        ui.label(RichText::new(if st.lost > 0 { format!("{} ({:.1}%)", st.lost, st.loss_pct) } else { "0".into() }).size(13.0).color(dim(p.text)));
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            if dead {
-                                ui.label(RichText::new("–").color(dim(p.text)));
-                                return;
+            let compact = ui.available_width() < 820.0;
+            let match_help = "Of the seconds where the end of the route spiked or lost a ping, how many had this device slow too";
+            if compact {
+                muted(ui, format!("Bars: {}", match_head.to_lowercase()), 12.0).on_hover_text(match_help);
+            }
+            egui::ScrollArea::horizontal().id_salt("routeScroll").show(ui, |ui| {
+                egui::Grid::new("routeTable")
+                    .num_columns(if compact { 4 } else { 6 })
+                    .spacing(Vec2::new(16.0, 7.0))
+                    .min_col_width(60.0)
+                    .with_row_color(move |row, _| {
+                        if row == 0 {
+                            return None;
+                        }
+                        rows.get(row - 1).filter(|h| firsts.contains(h)).map(|_| p.critical.gamma_multiply(0.10))
+                    })
+                    .show(ui, |ui| {
+                        for hd in ["DEVICE", "ROUTE", "MEDIAN", "WORST", "LOST"] {
+                            if !(compact && hd == "ROUTE") {
+                                ui.label(RichText::new(hd).size(11.0).color(p.muted));
                             }
-                            for pth in ps.iter().filter(|pth| crate::config::hosts()[x.h].on_path(pth)) {
-                                let pi = if *pth == "google" { 0 } else { 1 };
-                                let m = r.and_then(|m| m.per_path[pi]);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    if ps.len() > 1 {
-                                        let (rr, _) = ui.allocate_exact_size(Vec2::new(68.0, 16.0), egui::Sense::hover());
-                                        ui.painter().text(rr.left_center(), egui::Align2::LEFT_CENTER, route_name(pth), fid(13.0), dim(series(&p, pth)));
+                        }
+                        if !compact {
+                            ui.label(RichText::new(&match_head).size(11.0).color(p.muted)).on_hover_text(match_help);
+                        }
+                        ui.end_row();
+                        for x in items.iter().filter(|x| !x.end) {
+                            let off = hidden.contains(x.key);
+                            let dim = |c: Color32| if off { c.gamma_multiply(0.45) } else { c };
+                            let st = &v.stats[x.h];
+                            let r = v.route.hops[x.h].as_ref();
+                            let dead = st.sent > 0 && st.lost == st.sent;
+                            let matches = |ui: &mut Ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    if dead {
+                                        ui.label(RichText::new("–").color(dim(p.text)));
+                                        return;
                                     }
-                                    match m {
-                                        Some((hit, seen)) if seen > 0 => {
-                                            let pc = (hit as f64 / seen as f64 * 100.0).round();
-                                            let (rr, _) = ui.allocate_exact_size(Vec2::new((pc as f32 * 0.4).max(2.0), 6.0), egui::Sense::hover());
-                                            ui.painter().rect_filled(rr, 3.0, dim(p.critical));
-                                            ui.label(RichText::new(format!("{pc}%")).size(13.0).color(dim(p.text)));
-                                            ui.label(RichText::new(format!("({hit} of {seen})")).size(13.0).color(dim(p.muted)));
-                                        }
-                                        _ => {
-                                            ui.label(RichText::new("–").size(13.0).color(dim(if ps.len() > 1 { p.muted } else { p.text })));
-                                        }
+                                    for pth in ps.iter().filter(|pth| crate::config::hosts()[x.h].on_path(pth)) {
+                                        let pi = if *pth == "google" { 0 } else { 1 };
+                                        let m = r.and_then(|m| m.per_path[pi]);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            if ps.len() > 1 {
+                                                let (rr, _) = ui.allocate_exact_size(Vec2::new(68.0, 16.0), egui::Sense::hover());
+                                                ui.painter().text(rr.left_center(), egui::Align2::LEFT_CENTER, route_name(pth), fid(13.0), dim(series(&p, pth)));
+                                            }
+                                            match m {
+                                                Some((hit, seen)) if seen > 0 => {
+                                                    let pc = (hit as f64 / seen as f64 * 100.0).round();
+                                                    let (rr, _) = ui.allocate_exact_size(Vec2::new((pc as f32 * 0.4).max(2.0), 6.0), egui::Sense::hover());
+                                                    ui.painter().rect_filled(rr, 3.0, dim(p.critical));
+                                                    ui.label(RichText::new(format!("{pc}%")).size(13.0).color(dim(p.text)));
+                                                    ui.label(RichText::new(format!("({hit} of {seen})")).size(13.0).color(dim(p.muted)));
+                                                }
+                                                _ => {
+                                                    ui.label(RichText::new("–").size(13.0).color(dim(if ps.len() > 1 { p.muted } else { p.text })));
+                                                }
+                                            }
+                                        });
                                     }
                                 });
+                            };
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    swatch(ui, dim(series(&p, x.cid)));
+                                    ui.label(bold(&x.label, 13.0).color(dim(p.text)));
+                                });
+                                let ip = v.ips[x.h].clone().unwrap_or_else(|| crate::config::hosts()[x.h].host.as_str().to_string());
+                                ui.horizontal(|ui| {
+                                    ui.add_space(16.0);
+                                    ui.label(RichText::new(format!("{ip} · {}", crate::config::hosts()[x.h].note.as_str())).size(12.0).color(dim(p.muted)));
+                                });
+                                if compact {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(16.0);
+                                        matches(ui);
+                                    });
+                                }
+                            });
+                            if !compact {
+                                route_tag(ui, &p, x.route, off);
                             }
-                        });
-                        ui.end_row();
-                    }
-                });
+                            ui.label(RichText::new(if dead { "no reply".to_string() } else { format!("{} ms", fmt_ms(r.map(|m| m.median))) }).size(13.0).color(dim(p.text)));
+                            ui.label(RichText::new(format!("{} ms", fmt_ms(st.max))).size(13.0).color(dim(p.text)));
+                            ui.label(RichText::new(if st.lost > 0 { format!("{} ({:.1}%)", st.lost, st.loss_pct) } else { "0".into() }).size(13.0).color(dim(p.text)));
+                            if !compact {
+                                matches(ui);
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
         });
     }
 
@@ -1117,11 +1210,7 @@ impl App {
         let s = &v.net_series;
         card(ui, |ui| {
             Self::chart_head(ui, "Bandwidth usage", "Mbps on this PC's network adapter", |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(RichText::new("Adapter errors").size(12.0).color(p.text2));
-                    ui.label(bold("✕", 11.0).color(p.critical));
-                });
+                Self::legend_cross(ui, "Adapter errors");
                 Self::legend_line(ui, series(&p, "up"), "Upload");
                 Self::legend_line(ui, series(&p, "down"), "Download");
             });
@@ -1169,20 +1258,25 @@ impl App {
     fn charts(&mut self, ui: &mut Ui, v: &View) {
         let w = ui.available_width();
         let wifi = v.wifi.connected || v.wifi.has_history;
-        self.wide = w >= 1700.0;
+        // the loss chart only appears once something in the range was lost
+        let loss = self.vis_hosts().iter().any(|&h| v.stats[h].lost > 0);
+        let wide = w >= 1700.0;
+        // ping and loss share a row only on a wide window that isn't zoomed in
+        self.wide = wide && loss && self.zoom <= 1.001;
         if self.wide {
             self.row(ui, v, &[Cell::Ping, Cell::Loss]);
             self.wide = false;
-            self.cell(ui, v, Cell::Route);
-            if wifi {
-                self.row(ui, v, &[Cell::Net, Cell::Dns, Cell::Wifi]);
-            } else {
-                self.row(ui, v, &[Cell::Net, Cell::Dns]);
-            }
         } else {
             self.cell(ui, v, Cell::Ping);
-            self.cell(ui, v, Cell::Loss);
-            self.cell(ui, v, Cell::Route);
+            if loss {
+                self.cell(ui, v, Cell::Loss);
+            }
+        }
+        self.cell(ui, v, Cell::Route);
+        if wide {
+            let row: &[Cell] = if wifi { &[Cell::Net, Cell::Dns, Cell::Wifi] } else { &[Cell::Net, Cell::Dns] };
+            self.row(ui, v, row);
+        } else {
             self.cell(ui, v, Cell::Net);
             if wifi && w >= 900.0 {
                 self.row(ui, v, &[Cell::Dns, Cell::Wifi]);
@@ -1203,11 +1297,7 @@ impl App {
             let s = &v.dns_series;
             card(ui, |ui| {
                 Self::chart_head(ui, "DNS lookup time", &format!("ms to resolve {DNS_TEST_HOST}"), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(RichText::new("Failed lookup").size(12.0).color(p.text2));
-                        ui.label(bold("✕", 11.0).color(p.critical));
-                    });
+                    Self::legend_cross(ui, "Failed lookup");
                 });
                 let defs = vec![LineDef { label: "DNS".into(), color: series(&p, "dns"), val: Box::new(move |i| s[i].avg.map_or(Val::Skip, Val::V)), band: None, spike: None }];
                 let marks = move |i: usize| s[i].fail.is_some_and(|f| f > 0.0);
@@ -1240,7 +1330,9 @@ impl App {
                 return;
             }
             let today = Local::now().date_naive();
-            egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
+            // the first three columns take about 340; the details wrap in the rest
+            let details = (ui.available_width() - 340.0).max(220.0);
+            egui::ScrollArea::both().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
                 egui::Grid::new("events").num_columns(4).spacing(Vec2::new(16.0, 8.0)).striped(false).show(ui, |ui| {
                     for hd in ["TIME", "SOURCE", "TYPE", "DETAILS"] {
                         ui.label(RichText::new(hd).size(11.0).color(p.muted));
@@ -1296,7 +1388,13 @@ impl App {
                             EventKind::Route | EventKind::Exit => vec![(e.text.clone(), tf(13.0, p.text))],
                             EventKind::Dns => vec![(format!("Couldn't resolve {DNS_TEST_HOST}"), tf(13.0, p.text))],
                         };
-                        rich(ui, &det);
+                        // a column of its own, so the row grows with wrapped text; padded to sit level
+                        ui.vertical(|ui| {
+                            ui.set_width(details);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.add_space(6.0);
+                            rich(ui, &det);
+                        });
                         ui.end_row();
                     }
                 });
@@ -1493,19 +1591,25 @@ impl App {
         let mut open = true;
         let mut close = false;
         let mut save = false;
+        let screen = ctx.content_rect();
+        let width = (screen.width() - 48.0).clamp(240.0, 560.0);
+        let max_height = (screen.height() - 90.0).max(160.0);
         egui::Window::new(bold("Settings", 16.0))
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(560.0)
-            .min_width(560.0)
+            .default_width(width)
+            .min_width(width)
+            .max_width(width)
             .show(ctx, |ui| {
+                egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+                ui.set_width(width - 20.0);
                 let p = pal(ui);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.label(bold("Hosts to ping", 14.0));
                 // fixed widths: inside a window that sizes itself, text boxes otherwise shrink to nothing
-                let (cw1, cw2) = (150.0, 220.0);
+                let (cw1, cw2) = ((width * 0.24).min(150.0), (width * 0.38).min(220.0));
                 let fixed = |ui: &mut Ui, w: f32, text: RichText| {
                     ui.allocate_ui_with_layout(Vec2::new(w, 28.0), Layout::left_to_right(Align::Center), |ui| {
                         ui.set_min_width(w);
@@ -1513,20 +1617,20 @@ impl App {
                     });
                 };
                 for (name, addr) in [("Google", GOOGLE_IP), ("Cloudflare", CLOUDFLARE_IP)] {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         fixed(ui, cw1, RichText::new(name));
                         fixed(ui, cw2, RichText::new(addr).color(p.muted));
                         ui.label(RichText::new("built in").size(12.0).color(p.muted));
                     });
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     fixed(ui, cw1, RichText::new("Router"));
                     ui.add_sized([cw2, 28.0], egui::TextEdit::singleline(&mut d.s.router));
                     ui.label(RichText::new("your local baseline").size(12.0).color(p.muted));
                 });
                 let mut remove = None;
                 for (i, e) in d.s.extra.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.add_sized([cw1, 28.0], egui::TextEdit::singleline(&mut e.label));
                         ui.add_sized([cw2, 28.0], egui::TextEdit::singleline(&mut e.address));
                         if ui.button("Remove").clicked() {
@@ -1538,7 +1642,7 @@ impl App {
                     d.s.extra.remove(i);
                 }
                 if d.s.extra.len() < MAX_EXTRA {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.add_sized([cw1, 28.0], egui::TextEdit::singleline(&mut d.new_label).hint_text("Name, e.g. Game server"));
                         ui.add_sized([cw2, 28.0], egui::TextEdit::singleline(&mut d.new_addr).hint_text("IP address or host name"));
                         if ui.button("Add").clicked() {
@@ -1558,7 +1662,7 @@ impl App {
                 muted(ui, "Extra hosts get their own card, chart line and loss lane. Their history is kept under their own name.", 12.0);
                 ui.separator();
                 ui.label(bold("History", 14.0));
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Keep the last");
                     egui::ComboBox::from_id_salt("keepDays").selected_text(format!("{} days", d.s.keep_days)).width(110.0).show_ui(ui, |ui| {
                         for k in KEEP_CHOICES {
@@ -1612,7 +1716,7 @@ impl App {
                     ui.label(RichText::new(e).color(p.critical).size(13.0));
                 }
                 ui.separator();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.add(egui::Button::new(bold("Save", 13.0).color(Color32::WHITE)).fill(series(&p, "google")).stroke(Stroke::NONE)).clicked() {
                         save = true;
                     }
@@ -1622,6 +1726,7 @@ impl App {
                     if d.s != d.original {
                         muted(ui, "Monitoring restarts to apply the changes (a few seconds).", 12.0);
                     }
+                });
                 });
             });
         if save {
@@ -1701,14 +1806,14 @@ impl eframe::App for App {
         self.it.zoom = None;
         let view = self.view.clone();
         egui::CentralPanel::default().frame(egui::Frame::new().fill(p.s0)).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let scroll = egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                 // size from the window, not from last frame's content (that feeds back and creeps wider)
                 // fill the window: side margins grow a little with width, charts grow with height
                 let screen = ctx.content_rect();
                 let full = screen.width() - 14.0;
                 let pad = (full * 0.02).clamp(16.0, 40.0);
                 let w = full - pad * 2.0;
-                self.hs = (screen.height() / 900.0).clamp(1.0, 1.8);
+                self.hs = (screen.height() / 900.0).clamp(0.7, 1.8);
                 egui::Frame::new().inner_margin(Margin { left: pad as i8, right: 0, top: 20, bottom: 40 }).show(ui, |ui| {
                     ui.set_width(w.max(300.0));
                     ui.spacing_mut().item_spacing.y = 12.0;
@@ -1733,6 +1838,7 @@ impl eframe::App for App {
                     Self::footer(ui);
                 });
             });
+            self.overflow = scroll.content_size.x - scroll.inner_rect.width();
         });
         if let Some(v) = self.view.clone() {
             self.tooltip(&ctx, &v);
@@ -1757,5 +1863,50 @@ impl eframe::App for App {
 
     fn auto_save_interval(&self) -> Duration {
         Duration::from_secs(30)
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Grid;
+
+    #[test]
+    fn the_page_fits_every_window_width() {
+        let shared = Arc::new(Shared::new(std::env::temp_dir(), Grid::anon(200_000, nh())));
+        let now = (now_ms() / 1000) * 1000;
+        {
+            // enough for the long texts: losses, spikes, an exit node switch and its event
+            let mut st = shared.lock();
+            for i in 0..300i64 {
+                let t = now - (300 - i) * 1000;
+                if i == 100 {
+                    shared.record_exit(&mut st, t, true, false);
+                }
+                for h in 0..nh() {
+                    let rtt = if i % 97 == 5 { None } else if i % 89 == 7 { Some(900.0) } else { Some(40.0) };
+                    shared.record_host(&mut st, h, t, rtt, false);
+                }
+            }
+        }
+        shared.ready.store(true, std::sync::atomic::Ordering::Relaxed);
+        let view = Arc::new(view::build(&shared, now - 300_000, now, true, now));
+        let mut wider = vec![];
+        for width in [360.0, 480.0, 640.0, 853.0, 1066.0, 1366.0, 1600.0, 1920.0, 2560.0, 3840.0] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), shared.clone(), 0);
+            app.view = Some(view.clone());
+            let mut frame = eframe::Frame::_new_kittest();
+            // a few frames: grids size themselves from the one before
+            for _ in 0..4 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 800.0))), ..Default::default() };
+                let _ = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+            }
+            if app.overflow > 0.5 {
+                wider.push((width, app.overflow));
+            }
+        }
+        assert!(wider.is_empty(), "wider than the window (window, excess): {wider:?}");
     }
 }
