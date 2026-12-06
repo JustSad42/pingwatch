@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>PingWatch</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.justsad42.pingwatch</string>
+    <key>CFBundleIconFile</key>
+    <string>PingWatch</string>
+    <key>CFBundleName</key>
+    <string>PingWatch</string>
+    <key>CFBundleDisplayName</key>
+    <string>PingWatch</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>0.0.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>PingWatch checks latency and packet loss to your router and any local hosts you configure.</string>
+</dict>
+</plist>

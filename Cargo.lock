@@ -1544,13 +1544,16 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
 name = "pingwatch"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
+ "cc",
  "chrono",
  "eframe",
  "egui",
+ "libc",
  "lzma-rust2",
  "memmap2",
+ "png",
  "raw-window-handle",
  "serde",
  "serde_json",

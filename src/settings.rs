@@ -33,12 +33,22 @@ impl Default for Settings {
     }
 }
 
+fn default_for_machine() -> Settings {
+    let settings = Settings::default();
+    #[cfg(target_os = "macos")]
+    let settings = Settings {
+        router: crate::winutil::default_gateway().map_or(settings.router, |ip| ip.to_string()),
+        ..settings
+    };
+    settings
+}
+
 pub const KEEP_CHOICES: [i64; 6] = [7, 30, 60, 90, 180, 365];
 pub const MAX_EXTRA: usize = 8;
 
 impl Settings {
     pub fn load(data_dir: &Path) -> Settings {
-        let mut s: Settings = std::fs::read_to_string(data_dir.join("settings.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut s: Settings = std::fs::read_to_string(data_dir.join("settings.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(default_for_machine);
         s.keep_days = s.keep_days.clamp(1, 3650);
         s.extra.truncate(MAX_EXTRA);
         s

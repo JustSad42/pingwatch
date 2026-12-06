@@ -4,7 +4,7 @@
 //! - Wi-Fi: WLAN API every 5 s
 //! - DNS: a direct query to the system's DNS server every 10 s (bypasses the cache, like node's resolver did)
 
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,6 +17,8 @@ use windows::Win32::NetworkManagement::WiFi::*;
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForMultipleObjects};
 
 use crate::config::*;
+use crate::dns::lookup;
+use crate::monitor_common::link_speed;
 use crate::history::round1;
 use crate::store::{now_ms, Shared, WifiInfo};
 
@@ -267,21 +269,6 @@ fn complete(shared: &Shared, p: &mut Probe, at: Instant) {
 
 // ---------------------------------------------------------------- traffic + Wi-Fi
 
-/// "1 Gbps", "2.5 Gbps", "866.7 Mbps" (like Get-NetAdapter's LinkSpeed).
-pub fn link_speed(bps: u64) -> String {
-    let (v, unit) = if bps >= 1_000_000_000 {
-        (bps as f64 / 1e9, "Gbps")
-    } else if bps >= 1_000_000 {
-        (bps as f64 / 1e6, "Mbps")
-    } else if bps >= 1_000 {
-        (bps as f64 / 1e3, "Kbps")
-    } else {
-        (bps as f64, "bps")
-    };
-    let s = format!("{:.1}", v);
-    format!("{} {unit}", s.trim_end_matches(".0"))
-}
-
 /// Total bytes received/sent and errors+drops on the connected physical adapters, and their names.
 fn read_counters() -> Option<(u64, u64, u64, String)> {
     let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
@@ -521,53 +508,6 @@ fn dns_server() -> Option<Ipv4Addr> {
     }
 }
 
-/// An "A" query for `name`, as bytes.
-pub fn dns_query(id: u16, name: &str) -> Vec<u8> {
-    let mut q = vec![];
-    q.extend_from_slice(&id.to_be_bytes());
-    q.extend_from_slice(&[0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]); // recursion desired, 1 question
-    for part in name.split('.') {
-        q.push(part.len() as u8);
-        q.extend_from_slice(part.as_bytes());
-    }
-    q.extend_from_slice(&[0, 0, 1, 0, 1]); // type A, class IN
-    q
-}
-
-/// Did the server answer? "No such name" and "no A record" count as answers (as in node's resolver).
-pub fn dns_answered(id: u16, reply: &[u8]) -> Option<bool> {
-    if reply.len() < 12 || u16::from_be_bytes([reply[0], reply[1]]) != id || reply[2] & 0x80 == 0 {
-        return None; // not the reply to our question
-    }
-    let rcode = reply[3] & 0x0f;
-    Some(rcode == 0 || rcode == 3)
-}
-
-fn lookup(server: Ipv4Addr, from: Ipv4Addr) -> Option<f64> {
-    let sock = UdpSocket::bind((from, 0)).ok()?;
-    sock.connect(SocketAddr::from((server, 53))).ok()?;
-    let id = (now_ms() as u16) ^ 0x5a5a;
-    let q = dns_query(id, DNS_TEST_HOST);
-    let t0 = Instant::now();
-    let deadline = t0 + Duration::from_millis(3000);
-    sock.send(&q).ok()?;
-    let mut buf = [0u8; 1500];
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return None;
-        }
-        sock.set_read_timeout(Some(left)).ok()?;
-        let n = sock.recv(&mut buf).ok()?;
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        match dns_answered(id, &buf[..n]) {
-            Some(true) => return Some(ms),
-            Some(false) => return None,
-            None => continue,
-        }
-    }
-}
-
 fn dns_loop(shared: Arc<Shared>) {
     let start = Instant::now();
     let mut tick: u64 = 0;
@@ -584,7 +524,7 @@ fn dns_loop(shared: Arc<Shared>) {
             Some(crate::winutil::Direct { source, dns: Some(dns) }) => (Some(dns), source),
             _ => (dns_server(), Ipv4Addr::UNSPECIFIED),
         };
-        let ms = server.and_then(|s| lookup(s, from)).map(round1);
+        let ms = server.and_then(|s| lookup((s, 53).into(), from.into())).map(round1);
         {
             let mut st = shared.lock();
             st.dns.server = server.map(|s| s.to_string());
@@ -622,33 +562,5 @@ fn resolve_names(shared: &Shared) {
 fn close(h: HANDLE) {
     unsafe {
         let _ = CloseHandle(h);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn speeds() {
-        assert_eq!(link_speed(1_000_000_000), "1 Gbps");
-        assert_eq!(link_speed(2_500_000_000), "2.5 Gbps");
-        assert_eq!(link_speed(866_700_000), "866.7 Mbps");
-        assert_eq!(link_speed(100_000_000), "100 Mbps");
-    }
-
-    #[test]
-    fn dns_packets() {
-        let q = dns_query(0x1234, "google.com");
-        assert_eq!(&q[..4], &[0x12, 0x34, 0x01, 0x00]);
-        assert_eq!(&q[12..], b"\x06google\x03com\x00\x00\x01\x00\x01");
-        let mut r = q.clone();
-        r[2] |= 0x80;
-        assert_eq!(dns_answered(0x1234, &r), Some(true));
-        r[3] = 3; // no such name: still an answer
-        assert_eq!(dns_answered(0x1234, &r), Some(true));
-        r[3] = 2; // server failure
-        assert_eq!(dns_answered(0x1234, &r), Some(false));
-        assert_eq!(dns_answered(0x9999, &r), None);
     }
 }

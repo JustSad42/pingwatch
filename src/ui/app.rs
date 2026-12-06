@@ -13,6 +13,7 @@ use super::chart::{self, fmt_day, fmt_time, hover_idx, Cfg, Interact, LineDef, V
 use super::{bfid, bold, card, chip, fid, level_color, muted, pal, pill, seg, series, swatch, Pal};
 use crate::config::*;
 use crate::settings::{ExtraHost, Route, Settings, KEEP_CHOICES, MAX_EXTRA};
+#[cfg(target_os = "windows")]
 use crate::updater::{self, State};
 use crate::store::{now_ms, EventKind, Shared};
 use crate::tray::TrayEvent;
@@ -188,6 +189,7 @@ pub struct App {
     autostart: bool,
     visible: bool,
     told_tray: bool,
+    background_at_start: bool,
     title: String,
     hwnd: isize,
     error: Option<String>,
@@ -207,7 +209,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, shared: Arc<Shared>, hwnd: isize) -> App {
+    pub fn new(cc: &eframe::CreationContext<'_>, shared: Arc<Shared>, hwnd: isize, background: bool) -> App {
         super::setup(&cc.egui_ctx);
         let get = |k: &str| cc.storage.and_then(|s| s.get_string(k));
         let saved_range = get("range").and_then(|s| s.parse().ok()).unwrap_or(900);
@@ -242,6 +244,7 @@ impl App {
             autostart: crate::winutil::autostart_enabled(),
             visible: true,
             told_tray: false,
+            background_at_start: background,
             title: String::new(),
             hwnd,
             error: None,
@@ -327,6 +330,7 @@ impl App {
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
+        #[cfg(target_os = "windows")]
         if self.hwnd != 0 {
             unsafe {
                 use windows::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_RESTORE};
@@ -335,6 +339,8 @@ impl App {
                 let _ = SetForegroundWindow(h);
             }
         }
+        #[cfg(target_os = "macos")]
+        crate::winutil::activate();
         self.refresh(ctx);
     }
 
@@ -345,7 +351,10 @@ impl App {
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         if !self.told_tray {
             self.told_tray = true;
+            #[cfg(target_os = "windows")]
             crate::notify("PingWatch is still monitoring", "It keeps running in the tray. Right-click the tray icon to stop it.");
+            #[cfg(target_os = "macos")]
+            crate::notify("PingWatch is still monitoring", "Use the PingWatch menu bar icon to reopen the window or stop monitoring.");
         }
         // give the window a moment to go, then hand its memory back
         std::thread::spawn(|| {
@@ -356,7 +365,7 @@ impl App {
 
     fn toggle_autostart(&mut self, on: bool) {
         if let Err(e) = crate::set_autostart(on) {
-            self.error = Some(format!("Couldn't change Start with Windows: {e}"));
+            self.error = Some(format!("Couldn't change {}: {e}", crate::AUTOSTART_LABEL));
         }
         self.autostart = crate::winutil::autostart_enabled();
     }
@@ -367,7 +376,10 @@ impl App {
                 TrayEvent::Open | TrayEvent::Menu(MENU_OPEN) => self.show_window(ctx),
                 TrayEvent::Menu(MENU_AUTOSTART) => self.toggle_autostart(!crate::winutil::autostart_enabled()),
                 TrayEvent::Menu(MENU_QUIT) => crate::quit(),
+                #[cfg(target_os = "windows")]
                 _ => {}
+                #[cfg(target_os = "macos")]
+                TrayEvent::Menu(_) => {}
             }
         }
     }
@@ -575,6 +587,7 @@ impl App {
                     }
                 }
                 "update" => {
+                    #[cfg(target_os = "windows")]
                     if let State::Ready { version, .. } = updater::state() {
                         let b = egui::Button::new(bold(format!("Update to {version}"), 13.0).color(Color32::WHITE)).fill(series(&p, "google")).stroke(Stroke::NONE);
                         if ui.add(b).on_hover_text("Install the downloaded update and restart (a few seconds)").clicked() {
@@ -584,7 +597,7 @@ impl App {
                 }
                 "autostart" => {
                     let mut on = self.autostart;
-                    if ui.checkbox(&mut on, RichText::new("Start with Windows").size(13.0).color(p.text2)).changed() {
+                    if ui.checkbox(&mut on, RichText::new(crate::AUTOSTART_LABEL).size(13.0).color(p.text2)).changed() {
                         self.toggle_autostart(on);
                     }
                 }
@@ -1673,7 +1686,7 @@ impl App {
                 if d.s.keep_days < d.original.keep_days {
                     ui.label(RichText::new(format!("History older than {} days will be deleted.", d.s.keep_days)).size(12.0).color(p.serious));
                 }
-                muted(ui, "Today and yesterday stay in data\\history.csv; older days are packed into data\\history\\ (one .csv.xz file per day, same lines, about a tenth of the size; 7-Zip opens them).", 12.0);
+                muted(ui, "Today and yesterday stay in history.csv. Older days are packed into one .csv.xz file per day in the history folder.", 12.0);
                 ui.separator();
                 ui.label(bold("ISP route", 14.0));
                 muted(ui, "Found by tracing the route to Google and Cloudflare once a day. When it changes you get a notification and the hops follow it.", 12.0);
@@ -1683,7 +1696,14 @@ impl App {
                 }
                 ui.separator();
                 ui.label(bold("Updates", 14.0));
+                #[cfg(target_os = "windows")]
                 ui.checkbox(&mut d.s.auto_update, "Install new versions from GitHub by itself, while this window is closed");
+                #[cfg(target_os = "macos")]
+                ui.horizontal_wrapped(|ui| {
+                    muted(ui, format!("Version {}", env!("CARGO_PKG_VERSION")), 12.0);
+                    ui.hyperlink_to("Download updates from GitHub", "https://github.com/JustSad42/pingwatch/releases/latest");
+                });
+                #[cfg(target_os = "windows")]
                 ui.horizontal_wrapped(|ui| {
                     let state = updater::state();
                     let text = match &state {
@@ -1797,9 +1817,19 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if ctx.input(|i| i.viewport().close_requested()) {
+        #[cfg(target_os = "windows")]
+        let keep_monitoring = true;
+        #[cfg(target_os = "macos")]
+        let keep_monitoring = crate::tray::available();
+        if keep_monitoring && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.hide_window(&ctx);
+        }
+        if std::mem::take(&mut self.background_at_start) {
+            self.visible = false;
+            crate::WINDOW_VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
+            #[cfg(target_os = "macos")]
+            crate::winutil::hide_after_first_frame();
         }
         let p = pal(ui);
         self.it.hovered_any = false;

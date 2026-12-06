@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(target_os = "windows")]
 use windows::Win32::NetworkManagement::IpHelper::{IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, IcmpSendEcho2Ex, ICMP_ECHO_REPLY, IP_OPTION_INFORMATION};
 
 use crate::config::{hop_id, is_isp_internal, CLOUDFLARE_IP, GOOGLE_IP};
@@ -27,10 +28,13 @@ pub struct Status {
 pub static STATUS: Mutex<Status> = Mutex::new(Status { running: false, message: String::new() });
 static BUSY: AtomicBool = AtomicBool::new(false);
 
+#[cfg(target_os = "windows")]
 const IP_SUCCESS: u32 = 0;
+#[cfg(target_os = "windows")]
 const IP_TTL_EXPIRED_TRANSIT: u32 = 11013;
 
 /// One echo with this TTL. Returns (who answered, reached the destination).
+#[cfg(target_os = "windows")]
 fn echo(dest: Ipv4Addr, ttl: u8, timeout_ms: u32) -> Option<(Ipv4Addr, bool)> {
     unsafe {
         let h = IcmpCreateFile().ok()?;
@@ -54,6 +58,11 @@ fn echo(dest: Ipv4Addr, ttl: u8, timeout_ms: u32) -> Option<(Ipv4Addr, bool)> {
             _ => None,
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn echo(dest: Ipv4Addr, ttl: u8, timeout_ms: u32) -> Option<(Ipv4Addr, bool)> {
+    crate::macos::icmp::probe(dest, ttl, Duration::from_millis(timeout_ms.into())).map(|r| (r.addr, r.reached))
 }
 
 /// Who answers at each TTL (index 0 = TTL 1), up to the destination. None = no answer ("*").

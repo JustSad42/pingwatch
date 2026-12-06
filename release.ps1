@@ -7,7 +7,7 @@
 
   1. Sets the version in Cargo.toml
   2. Checks that it builds and the tests pass
-  3. Commits, tags v2.2.0 and pushes; the "Release" workflow builds PingWatch.exe + .sha256
+  3. Commits, tags v2.2.0 and pushes; the "Release" workflow builds the Windows and macOS downloads and checksums
 #>
 param(
     [Parameter(Mandatory)][string]$Version,

@@ -151,7 +151,7 @@ impl Grid {
         }
         for &c in &fresh {
             if reused {
-                zero_range(&f, (HEADER + c * ring * 2) as u64, (ring * 2) as u64);
+                zero_range(&f, (HEADER + c * ring * 2) as u64, (ring * 2) as u64)?;
             }
         }
         let mut map = unsafe { memmap2::MmapMut::map_mut(&f)? };
@@ -248,6 +248,7 @@ impl Grid {
 }
 
 /// Mark the cache file sparse so the unused part takes no disk space.
+#[cfg(target_os = "windows")]
 fn make_sparse(f: &File) {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
@@ -260,7 +261,8 @@ fn make_sparse(f: &File) {
 }
 
 /// Empty a byte range of the (sparse) cache file, giving the disk space back. Only before mapping it.
-fn zero_range(f: &File, from: u64, len: u64) {
+#[cfg(target_os = "windows")]
+fn zero_range(f: &File, from: u64, len: u64) -> std::io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Ioctl::{FILE_ZERO_DATA_INFORMATION, FSCTL_SET_ZERO_DATA};
@@ -279,6 +281,24 @@ fn zero_range(f: &File, from: u64, len: u64) {
             None,
         );
     }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn make_sparse(_: &File) {} // Extending a file with set_len already creates a sparse range.
+
+#[cfg(target_os = "macos")]
+fn zero_range(f: &File, mut from: u64, mut len: u64) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+
+    let zeros = [0; 64 * 1024];
+    while len > 0 {
+        let n = len.min(zeros.len() as u64);
+        f.write_all_at(&zeros[..n as usize], from)?;
+        len -= n;
+        from += n;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- live state
