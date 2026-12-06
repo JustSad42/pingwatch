@@ -420,7 +420,11 @@ fn open_window(shared: Arc<Shared>, init: impl FnOnce(&eframe::CreationContext<'
                 *c = Some(cc.egui_ctx.clone());
             }
             let (hwnd, background) = init(cc);
-            Ok(Box::new(ui::app::App::new(cc, s, hwnd, background)))
+            let mut app = ui::app::App::new(cc, s, hwnd);
+            if background {
+                app.start_in_background();
+            }
+            Ok(Box::new(app))
         }),
     );
     if let Err(e) = result {

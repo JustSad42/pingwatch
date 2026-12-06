@@ -209,7 +209,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, shared: Arc<Shared>, hwnd: isize, background: bool) -> App {
+    pub fn new(cc: &eframe::CreationContext<'_>, shared: Arc<Shared>, hwnd: isize) -> App {
         super::setup(&cc.egui_ctx);
         let get = |k: &str| cc.storage.and_then(|s| s.get_string(k));
         let saved_range = get("range").and_then(|s| s.parse().ok()).unwrap_or(900);
@@ -244,7 +244,7 @@ impl App {
             autostart: crate::winutil::autostart_enabled(),
             visible: true,
             told_tray: false,
-            background_at_start: background,
+            background_at_start: false,
             title: String::new(),
             hwnd,
             error: None,
@@ -259,6 +259,10 @@ impl App {
         app.sync_last_n();
         crate::WINDOW_VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
         app
+    }
+
+    pub fn start_in_background(&mut self) {
+        self.background_at_start = true;
     }
 
     // ------------------------------------------------------------ data
@@ -1931,7 +1935,9 @@ mod tests {
             // a few frames: grids size themselves from the one before
             for _ in 0..4 {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 800.0))), ..Default::default() };
-                let _ = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+                let mut output = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+                // This headless layout test has no renderer to consume texture uploads.
+                output.textures_delta.clear();
             }
             if app.overflow > 0.5 {
                 wider.push((width, app.overflow));
