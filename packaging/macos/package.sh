@@ -29,7 +29,7 @@ cp packaging/macos/Info.plist "$app/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
-lipo -verify_arch "$arch" "$app/Contents/MacOS/PingWatch"
+lipo "$app/Contents/MacOS/PingWatch" -verify_arch "$arch"
 codesign --force --sign - "$app"
 codesign --verify --strict -v "$app"
 
